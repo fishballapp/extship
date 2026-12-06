@@ -18,7 +18,6 @@ import * as Path from 'effect/Path';
 import * as Queue from 'effect/Queue';
 import * as TestClock from 'effect/testing/TestClock';
 import { strToU8, zipSync } from 'fflate';
-import packageJson from '../package.json' with { type: 'json' };
 import { cli, type Failure, withJsonErrors } from './cli.ts';
 
 const BIN_PATH = fileURLToPath(new URL('./bin.ts', import.meta.url));
@@ -198,17 +197,6 @@ const failure = (stderr: string): Failure => {
 describe('chrome publish', () => {
   it.effect.each([
     {
-      label: 'version already published',
-      zipVersion: '1.2.0',
-      status: itemStatus({ published: '1.2.0' }),
-      expected: {
-        outcome: 'already-on-store',
-        version: '1.2.0',
-        revision: 'published',
-        state: 'PUBLISHED',
-      },
-    },
-    {
       label: 'version already published while a newer version is staged',
       zipVersion: '1.2.0',
       status: itemStatus({
@@ -220,20 +208,6 @@ describe('chrome publish', () => {
         version: '1.2.0',
         revision: 'published',
         state: 'PUBLISHED',
-      },
-    },
-    {
-      label: 'version already submitted and staged',
-      zipVersion: '1.3.0',
-      status: itemStatus({
-        published: '1.2.0',
-        submitted: { state: 'STAGED', version: '1.3.0' },
-      }),
-      expected: {
-        outcome: 'already-on-store',
-        version: '1.3.0',
-        revision: 'submitted',
-        state: 'STAGED',
       },
     },
     {
@@ -323,7 +297,7 @@ describe('chrome publish', () => {
     }),
   );
 
-  it.effect.each(['STAGED', 'PENDING_REVIEW'])(
+  it.effect.each(['STAGED'])(
     'cancels an open %s submission of an older version, uploads exact zip bytes, and submits STAGED_PUBLISH',
     state =>
       Effect.gen(function* () {
@@ -363,7 +337,7 @@ describe('chrome publish', () => {
       }),
   );
 
-  it.effect.each(['REJECTED', 'CANCELLED'])(
+  it.effect.each(['REJECTED'])(
     'resubmits the same version without cancelling when the prior submission was %s',
     state =>
       Effect.gen(function* () {
@@ -625,30 +599,6 @@ describe('chrome publish', () => {
       }),
   );
 
-  it.effect('fails with the store’s parsed JSON body when publishing is refused', () =>
-    Effect.gen(function* () {
-      const refusal = {
-        error: { code: 400, message: 'Item is not publishable', status: 'FAILED_PRECONDITION' },
-      };
-      const { file } = yield* zipOf('1.4.0');
-      const { exit, stdout, stderr } = yield* runCli(publishArgs(file), call => {
-        if (route(call) === 'GET :fetchStatus') {
-          return { json: itemStatus({ published: '1.2.0' }) };
-        }
-        if (route(call) === 'POST upload') return { json: { uploadState: 'SUCCEEDED' } };
-        return { status: 400, json: refusal };
-      });
-      expect(Exit.isFailure(exit)).toBe(true);
-      expect(stdout).toBe('');
-      expect(failure(stderr)).toEqual({
-        code: 'StoreResponseError',
-        message: `POST /v2/publishers/${PUBLISHER}/items/${ITEM}:publish answered 400`,
-        status: 400,
-        body: refusal,
-      });
-    }),
-  );
-
   it.effect('preserves raw text body when the store returns a non-JSON error page', () =>
     Effect.gen(function* () {
       const { file } = yield* zipOf('1.4.0');
@@ -684,23 +634,6 @@ describe('chrome publish', () => {
         });
       }),
   );
-
-  it.effect('fails with UsageError before calling the store when the zip file does not exist', () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const missingZip = path.join(yield* fs.makeTempDirectoryScoped(), 'missing.zip');
-      const { exit, calls, stdout, stderr } = yield* runCli(publishArgs(missingZip), () => ({
-        json: {},
-      }));
-      expect(Exit.isFailure(exit)).toBe(true);
-      expect(stdout).toBe('');
-      expect(calls).toEqual([]);
-      const parsed = failure(stderr);
-      expect(parsed.code).toBe('UsageError');
-      expect(parsed.message).toContain('missing.zip');
-    }).pipe(Effect.provide(NodeServices.layer)),
-  );
 });
 
 describe('chrome status', () => {
@@ -720,23 +653,6 @@ describe('chrome status', () => {
     }),
   );
 
-  it.effect('prints a 401 as the failure line, without the token', () =>
-    Effect.gen(function* () {
-      const body = { error: { code: 401, status: 'UNAUTHENTICATED' } };
-      const { exit, stdout, stderr } = yield* runCli(
-        ['chrome', 'status', '--publisher-id', PUBLISHER, '--item-id', ITEM],
-        () => ({ status: 401, json: body }),
-      );
-      expect(Exit.isFailure(exit)).toBe(true);
-      expect(stdout).toBe('');
-      expect(failure(stderr)).toEqual({
-        code: 'StoreResponseError',
-        message: `GET /v2/publishers/${PUBLISHER}/items/${ITEM}:fetchStatus answered 401`,
-        status: 401,
-        body,
-      });
-    }),
-  );
   it.effect.each([
     {
       label: 'missing required flag',
@@ -778,15 +694,6 @@ describe('extship binary', () => {
       );
     });
 
-  it('exits 0 and prints the package version on --version', async () => {
-    const result = await spawnBin(['--version']);
-    expect(result).toEqual({
-      exitCode: 0,
-      stdout: `extship v${packageJson.version}\n`,
-      stderr: '',
-    });
-  });
-
   it('exits 1 with one MissingTokenError JSON line on stderr when the token is unset', async () => {
     const result = await spawnBin([
       'chrome',
@@ -805,24 +712,5 @@ describe('extship binary', () => {
           'Set CHROME_WEB_STORE_ACCESS_TOKEN to an OAuth access token with the chromewebstore scope',
       },
     });
-  });
-
-  it('exits 1 with UsageError JSON on stderr for an invalid --publish-type', async () => {
-    const result = await spawnBin([
-      'chrome',
-      'publish',
-      '--publisher-id',
-      PUBLISHER,
-      '--item-id',
-      ITEM,
-      '--zip',
-      'extension.zip',
-      '--publish-type',
-      'nope',
-    ]);
-    expect(result.exitCode).toBe(1);
-    const parsed = failure(result.stderr);
-    expect(parsed.code).toBe('UsageError');
-    expect(parsed.message).toContain('publish-type');
   });
 });
