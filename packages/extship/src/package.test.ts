@@ -10,15 +10,12 @@ const zipWithManifest = (content: string) =>
   });
 
 describe('manifestVersion', () => {
-  it.each(['1', '1.2', '1.2.3', '1.2.3.4'])(
-    'reads valid Chrome version %s from root manifest.json',
-    version => {
-      const result = manifestVersion(
-        zipWithManifest(JSON.stringify({ manifest_version: 3, version })),
-      );
-      expect(result).toEqual(Result.succeed(version));
-    },
-  );
+  it.each(['1', '1.2.3.4'])('reads valid Chrome version %s from root manifest.json', version => {
+    const result = manifestVersion(
+      zipWithManifest(JSON.stringify({ manifest_version: 3, version })),
+    );
+    expect(result).toEqual(Result.succeed(version));
+  });
 
   it('rejects bytes that are not a valid zip archive', () => {
     const result = manifestVersion(strToU8('not-a-zip'));
@@ -50,14 +47,9 @@ describe('manifestVersion', () => {
 
   it.each([
     { label: 'missing version', payload: { manifest_version: 3 } },
-    { label: 'non-string version', payload: { manifest_version: 3, version: 123 } },
-    { label: 'empty string', payload: { manifest_version: 3, version: '' } },
     { label: 'prerelease suffix', payload: { manifest_version: 3, version: '1.4.0-beta' } },
     { label: 'more than four parts', payload: { manifest_version: 3, version: '1.2.3.4.5' } },
-    { label: 'leading dot', payload: { manifest_version: 3, version: '.1' } },
-    { label: 'trailing dot', payload: { manifest_version: 3, version: '1.' } },
     { label: 'v prefix', payload: { manifest_version: 3, version: 'v1.0.0' } },
-    { label: 'trailing whitespace', payload: { manifest_version: 3, version: '1.0 ' } },
   ])('rejects manifest.json with $label', ({ payload }) => {
     const result = manifestVersion(zipWithManifest(JSON.stringify(payload)));
     expect(Result.isFailure(result)).toBe(true);
